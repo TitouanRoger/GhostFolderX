@@ -1,5 +1,7 @@
 # GhostFolderX
 
+🇫🇷 Français · [🇬🇧 English](README.en.md)
+
 Détecte et nettoie les résidus de logiciels désinstallés sous Windows 10/11 : dossiers orphelins, clés de registre,
 entrées de démarrage, tâches planifiées, règles pare-feu, raccourcis cassés, caches et fichiers temporaires.
 Tout ce qui est supprimé passe par une **quarantaine restaurable**.
@@ -26,6 +28,21 @@ Tout ce qui est supprimé passe par une **quarantaine restaurable**.
 - **Mises à jour** automatiques depuis les releases GitHub (vérification SHA-256), installation dans le menu Démarrer.
 - Scan planifié en arrière-plan, zone de notification, lancement avec Windows.
 - Interface en français et en anglais, langues ajoutables par simple fichier JSON.
+
+## Captures d'écran
+
+![Résultats du scan](docs/screenshots/main.png)
+
+| | |
+|---|---|
+| ![Regroupement par programme](docs/screenshots/group.png) | ![Aperçu avant nettoyage](docs/screenshots/confirm.png) |
+| Regroupement par programme | Aperçu avant nettoyage |
+| ![Quarantaine](docs/screenshots/quarantine.png) | ![Historique](docs/screenshots/history.png) |
+| Quarantaine : contenu de chaque lot | Historique des nettoyages |
+| ![Analyse de l'espace](docs/screenshots/treemap.png) | ![Paramètres](docs/screenshots/settings.png) |
+| Analyse de l'espace | Paramètres |
+
+*Captures réalisées avec des données de démonstration.*
 
 ## Installation
 
@@ -65,7 +82,7 @@ Prérequis : Rust stable (`rustup`) avec la chaîne MSVC.
 ## Publier une version
 
 1. Mettre à jour `version` dans `Cargo.toml`.
-2. Créer et pousser le tag : `git tag v2.1.0 && git push origin v2.1.0`.
+2. Créer et pousser le tag : `git tag v1.0.1 && git push origin v1.0.1`.
 3. GitHub Actions (`.github/workflows/release.yml`) compile, teste puis publie la version portable `GhostFolderX.exe`, l'installeur `GhostFolderX-Setup.exe` (Inno Setup) et leurs empreintes
    SHA-256 dans la release. Les copies installées proposent alors la mise à jour.
 

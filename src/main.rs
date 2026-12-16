@@ -23,6 +23,7 @@ mod util;
 mod whitelist;
 
 fn main() {
+    update::cleanup_old();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
 

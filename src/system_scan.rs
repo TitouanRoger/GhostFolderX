@@ -220,6 +220,32 @@ pub fn uwp_orphans(installed: &std::collections::HashSet<String>, dirs: &[String
     dirs.iter().filter(|d| !installed.contains(&d.to_lowercase())).cloned().collect()
 }
 
+fn split_camel(s: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = s.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && c.is_uppercase() && (chars[i - 1].is_lowercase() || chars[i - 1].is_ascii_digit()) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn uwp_display_name(dir: &str) -> String {
+    let family = dir.split('_').next().unwrap_or(dir);
+    let mut parts: Vec<&str> = family.split('.').filter(|p| !p.is_empty()).collect();
+    let id_like = |p: &str| p.len() >= 8 && p.chars().all(|c| c.is_ascii_alphanumeric()) && p.chars().any(|c| c.is_ascii_digit()) && p.chars().any(|c| c.is_ascii_uppercase()) && !p.chars().any(|c| c.is_ascii_lowercase());
+    if parts.len() > 1 && id_like(parts[0]) {
+        parts.remove(0);
+    }
+    match parts.as_slice() {
+        [] => dir.to_string(),
+        [one] => split_camel(one),
+        [first, .., last] => format!("{} / {}", split_camel(first), split_camel(last)),
+    }
+}
+
 pub fn scan_uwp(cancel: &AtomicBool) -> Vec<GhostItem> {
     let mut out = Vec::new();
     let Ok(la) = std::env::var("LOCALAPPDATA") else { return out };
@@ -246,6 +272,7 @@ pub fn scan_uwp(cancel: &AtomicBool) -> Vec<GhostItem> {
         it.last_modified = t.mtime;
         it.last_access = t.atime;
         it.files = t.files;
+        it.publisher = uwp_display_name(&d);
         it.confidence = 80;
         it.checked = t.mtime > 0.0 && (crate::util::now_secs() - t.mtime) / 86400.0 > 30.0;
         out.push(it);
@@ -382,6 +409,14 @@ mod tests {
         assert!(!valid_service_name("a'; Remove-Item *"));
         assert!(!valid_service_name("x*"));
         assert!(!valid_service_name(""));
+    }
+
+    #[test]
+    fn uwp_names_are_made_readable() {
+        assert_eq!(uwp_display_name("king.com.CandyCrushSaga_kgqvnymyfvs32"), "King / Candy Crush Saga".replace("King", "king"));
+        assert_eq!(uwp_display_name("4DF9E0F8.Netflix_mcm4njqhnhss8"), "Netflix");
+        assert_eq!(uwp_display_name("SpotifyAB.SpotifyMusic_zpdnekdrzrea0"), "Spotify AB / Spotify Music");
+        assert_eq!(uwp_display_name("XYZ_abc"), "XYZ");
     }
 
     #[test]

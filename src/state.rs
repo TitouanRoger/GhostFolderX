@@ -116,17 +116,21 @@ impl Core {
         });
     }
 
-    pub fn install_update(self: &Arc<Self>) {
-        let Some(rel) = self.update.lock().ok().and_then(|u| u.clone()) else { return };
+    pub fn install_update(self: &Arc<Self>, rel: crate::update::Release) {
         if self.updating.swap(true, SeqCst) {
             return;
         }
         let core = self.clone();
         std::thread::spawn(move || {
             core.set_progress(0, 0, &crate::i18n::trf("upd.downloading", &[&rel.tag]));
-            let res = crate::update::download(&rel).and_then(|p| crate::update::apply(&p));
+            let res = crate::update::download(&rel).and_then(|p| crate::update::replace(&p));
             match res {
-                Ok(()) => std::process::exit(0),
+                Ok(()) if crate::update::relaunch() => std::process::exit(0),
+                Ok(()) => {
+                    core.updating.store(false, SeqCst);
+                    core.set_progress(0, 0, &tr("status.ready"));
+                    core.post_notice(tr("upd.title"), tr("upd.restart"));
+                }
                 Err(e) => {
                     core.updating.store(false, SeqCst);
                     core.set_progress(0, 0, &tr("status.ready"));
@@ -167,7 +171,7 @@ impl Core {
                 }
                 core.version.fetch_add(1, SeqCst);
                 core.scanning.store(false, SeqCst);
-                core.set_progress(1, 1, "Démo");
+                core.set_progress(1, 1, &tr("status.done"));
                 core.bump();
                 return;
             }
@@ -283,9 +287,9 @@ fn demo_items() -> Vec<GhostItem> {
         ("Program Files", "C:\\Program Files\\OldGame Studio", 4_200_000_000u64, 95, vec![R_ORPHAN, R_UNINS]),
         ("Program Files", "C:\\Program Files\\EmptyThing", 0, 90, vec![R_EMPTY]),
         ("Program Files (x86)", "C:\\Program Files (x86)\\Legacy Tool", 120_000_000, 80, vec![R_ORPHAN]),
-        ("AppData\\Roaming", "C:\\Users\\Titouan\\AppData\\Roaming\\SomeEditor", 55_000_000, 55, vec![R_ORPHAN]),
-        ("AppData\\Local", "C:\\Users\\Titouan\\AppData\\Local\\Logs only", 12_000, 85, vec![R_JUNK]),
-        ("Caches & Temp", "C:\\Users\\Titouan\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache", 900_000_000, 95, vec![R_CACHE, "Google"]),
+        ("AppData\\Roaming", "C:\\Users\\User\\AppData\\Roaming\\SomeEditor", 55_000_000, 55, vec![R_ORPHAN]),
+        ("AppData\\Local", "C:\\Users\\User\\AppData\\Local\\Logs only", 12_000, 85, vec![R_JUNK]),
+        ("Caches & Temp", "C:\\Users\\User\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache", 900_000_000, 95, vec![R_CACHE, "Google"]),
     ]
     .into_iter()
     .enumerate()
@@ -302,7 +306,7 @@ fn demo_items() -> Vec<GhostItem> {
         it.publisher = if i % 2 == 0 { "Old Corp / Old Product".into() } else { String::new() };
         v.push(it);
     }
-    let mut sc = GhostItem::new("C:\\Users\\Titouan\\Desktop\\Old Tool.lnk", Kind::Shortcut, ROOT_SHORTCUTS, vec![R_SHORTCUT.into(), crate::i18n::rs("reason.target_missing", &["D:\\Old\\tool.exe"])]);
+    let mut sc = GhostItem::new("C:\\Users\\User\\Desktop\\Old Tool.lnk", Kind::Shortcut, ROOT_SHORTCUTS, vec![R_SHORTCUT.into(), crate::i18n::rs("reason.target_missing", &["D:\\Old\\tool.exe"])]);
     sc.confidence = 85;
     sc.checked = true;
     sc.publisher = "Old Corp / Old Product".into();

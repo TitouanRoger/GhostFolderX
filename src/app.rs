@@ -64,6 +64,7 @@ struct QuarantineState {
     batches: Vec<BatchInfo>,
     sel: Option<usize>,
     note: String,
+    details: Vec<(String, String)>,
 }
 
 struct SettingsState {
@@ -108,6 +109,7 @@ pub struct GhostApp {
     message: Option<(String, String)>,
     ignore_dlg: Option<IgnoreState>,
     history_dlg: Option<Vec<history::Entry>>,
+    update_dlg: Option<update::Release>,
     undo_batch: Option<String>,
     group_prog: bool,
     focus_search: bool,
@@ -163,6 +165,7 @@ impl GhostApp {
             message: None,
             ignore_dlg: None,
             history_dlg: None,
+            update_dlg: None,
             undo_batch: None,
             group_prog: false,
             focus_search: false,
@@ -171,10 +174,11 @@ impl GhostApp {
         match debug_open.as_str() {
             "treemap" => app.treemap_open = true,
             "group" => app.group_prog = true,
+            "update" => app.update_dlg = Some(update::Release { tag: "v1.0.1".into(), url: "x".into(), sha_url: String::new(), page: String::new() }),
             "history" => app.history_dlg = Some(vec![history::Entry { time: "2026-12-16 10:00".into(), count: 12, size: 734_003_200, quarantined: true }, history::Entry { time: "2026-12-10 18:30".into(), count: 4, size: 52_428_800, quarantined: false }]),
             "ignore" => app.ignore_dlg = Some(IgnoreState { list: vec!["c:\\program files\\sometool".into(), "hklm\\software\\x".into()], sel: None }),
             "settings" => app.settings_dlg = Some(SettingsState::load()),
-            "quarantine" => app.quarantine = Some(QuarantineState { batches: load_batches(), sel: None, note: String::new() }),
+            "quarantine" => app.quarantine = Some(QuarantineState { batches: load_batches(), sel: Some(0), note: String::new(), details: cleaner::batch_entries(&cleaner::list_batches().first().cloned().unwrap_or_default()) }),
             "message" => app.message = Some(("Nettoyage terminé".into(), "3 — 1.2 Go\n\nJournal : C:\\ProgramData\\GhostFolderX\\Logs\\x.json".into())),
             _ => {}
         }
@@ -296,6 +300,9 @@ impl GhostApp {
             self.message =
                 Some((title, trf("dlg.result", &[&r.count.to_string(), &fmt_size(r.size), &r.logfile])));
             self.undo_batch = r.batch;
+        }
+        if self.update_dlg.is_none() {
+            self.update_dlg = self.core.update.lock().ok().and_then(|mut u| u.take());
         }
         let notice = self.core.notice.lock().ok().and_then(|mut n| n.take());
         if let Some(n) = notice {
@@ -548,17 +555,6 @@ impl GhostApp {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let scanning = self.core.scanning.load(SeqCst);
-                let rel = self.core.update.lock().ok().and_then(|u| u.clone());
-                if let Some(rel) = rel {
-                    let busy = self.core.updating.load(SeqCst);
-                    if ui
-                        .add_enabled(!busy, theme::primary(trf("upd.available", &[&rel.tag])))
-                        .on_hover_text(tr("upd.hover"))
-                        .clicked()
-                    {
-                        self.core.install_update();
-                    }
-                }
                 if ui.add_enabled(scanning, egui::Button::new(tr("ui.cancel"))).clicked() {
                     self.core.stop_scan();
                 }
@@ -827,7 +823,7 @@ impl GhostApp {
                 self.treemap_open = true;
             }
             if ui.button(tr("ui.quarantine")).clicked() {
-                self.quarantine = Some(QuarantineState { batches: load_batches(), sel: None, note: String::new() });
+                self.quarantine = Some(QuarantineState { batches: load_batches(), sel: None, note: String::new(), details: Vec::new() });
             }
             if ui.button(tr("ui.history")).clicked() {
                 self.history_dlg = Some(history::load());
@@ -907,12 +903,33 @@ impl GhostApp {
                         let label = b.date.format("%Y-%m-%d %H:%M").to_string();
                         if ui.selectable_label(q.sel == Some(i), label).clicked() {
                             q.sel = Some(i);
+                            q.details = cleaner::batch_entries(&b.batch);
                         }
                         ui.label(b.count.to_string());
                         ui.label(fmt_size(b.size));
                         ui.end_row();
                     }
                 });
+                if q.sel.is_some() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(trf("q.contents", &[&q.details.len().to_string()])).color(theme::SUBTLE));
+                    egui::Frame::none()
+                        .fill(theme::INPUT_BG)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                        .rounding(5.0)
+                        .inner_margin(Margin::same(4.0))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(200.0).id_salt("q_details").show_rows(ui, 18.0, q.details.len(), |ui, range| {
+                                ui.set_min_width(ui.available_width());
+                                for (kind, original) in &q.details[range] {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(tr(&format!("q.kind.{kind}"))).color(theme::SUBTLE));
+                                        ui.add(egui::Label::new(original.as_str()).truncate());
+                                    });
+                                }
+                            });
+                        });
+                }
                 if !q.note.is_empty() {
                     ui.label(RichText::new(&q.note).color(theme::ACCENT));
                 }
@@ -943,11 +960,13 @@ impl GhostApp {
                     cleaner::purge_batch(&b);
                     q.batches = load_batches();
                     q.sel = None;
+                    q.details.clear();
                 }
                 ("purge", _) => {
                     let n = cleaner::auto_purge(settings::get().purge_days);
                     q.batches = load_batches();
                     q.sel = None;
+                    q.details.clear();
                     q.note = format!("{} : {}", tr("q.purge"), trf("q.batches", &[&n.to_string()]));
                 }
                 _ => {}
@@ -1178,10 +1197,48 @@ impl GhostApp {
             self.undo_batch = None;
         }
 
+        let mut up_action: Option<bool> = None;
+        if let Some(rel) = &self.update_dlg {
+            let auto = !rel.url.is_empty() && cfg!(windows);
+            egui::Window::new(tr("upd.dlg_title"))
+                .id(egui::Id::new("update_win"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(trf("upd.prompt", &[&rel.tag, update::current_version()]));
+                    ui.label(tr(if auto { "upd.ask_install" } else { "upd.ask_page" }));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::primary(tr(if auto { "upd.yes" } else { "upd.open_page" }))).clicked() {
+                            up_action = Some(true);
+                        }
+                        if ui.button(tr("upd.later")).clicked() {
+                            up_action = Some(false);
+                        }
+                    });
+                });
+        }
+        match up_action {
+            Some(true) => {
+                if let Some(rel) = self.update_dlg.take() {
+                    if rel.url.is_empty() || !cfg!(windows) {
+                        platform::open_path(&rel.page);
+                    } else if self.core.busy() {
+                        self.core.post_notice(tr("upd.title"), tr("upd.busy"));
+                    } else {
+                        self.core.install_update(rel);
+                    }
+                }
+            }
+            Some(false) => self.update_dlg = None,
+            None => {}
+        }
+
         let mut h_close = false;
         let mut h_clear = false;
         if let Some(h) = &self.history_dlg {
-            egui::Window::new(tr("ui.history"))
+            egui::Window::new(tr("hist.title"))
                 .id(egui::Id::new("history_win"))
                 .pivot(egui::Align2::CENTER_CENTER)
                 .default_pos(ctx.screen_rect().center())

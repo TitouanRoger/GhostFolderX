@@ -14,6 +14,7 @@ pub struct Release {
     pub tag: String,
     pub url: String,
     pub sha_url: String,
+    pub page: String,
 }
 
 pub fn current_version() -> &'static str {
@@ -36,54 +37,104 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
     }
 }
 
+fn client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .user_agent(concat!("GhostFolderX/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::limited(20))
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|_| tr("upd.err_network"))
+}
+
+fn asset_url(v: &serde_json::Value, name: &str) -> String {
+    v.get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.iter().find(|x| x.get("name").and_then(|n| n.as_str()) == Some(name)))
+        .and_then(|x| x.get("browser_download_url")?.as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+pub fn parse_release(v: &serde_json::Value) -> Option<Release> {
+    Some(Release {
+        tag: v.get("tag_name")?.as_str()?.to_string(),
+        url: asset_url(v, ASSET),
+        sha_url: asset_url(v, &format!("{ASSET}.sha256")),
+        page: v.get("html_url")?.as_str()?.to_string(),
+    })
+}
+
 pub fn check() -> Result<Option<Release>, String> {
-    let cmd = format!(
-        "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
-         $r=Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/{REPO}/releases/latest' -Headers @{{'User-Agent'='GhostFolderX'}}; \
-         $a=@($r.assets | Where-Object {{ $_.name -eq '{ASSET}' }})[0]; \
-         $s=@($r.assets | Where-Object {{ $_.name -eq '{ASSET}.sha256' }})[0]; \
-         [pscustomobject]@{{tag=$r.tag_name;url=$a.browser_download_url;sha=$s.browser_download_url;page=$r.html_url}} | ConvertTo-Json -Compress"
-    );
-    let out = platform::run_powershell(&cmd, Some(Duration::from_secs(40))).ok_or_else(|| tr("upd.err_network"))?;
-    if !out.ok {
-        return Err(out.stderr.trim().lines().next().unwrap_or("").to_string());
+    let r = client()?
+        .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .map_err(|_| tr("upd.err_network"))?;
+    if !r.status().is_success() {
+        return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    let v: serde_json::Value = serde_json::from_str(out.stdout.trim()).map_err(|e| e.to_string())?;
-    let g = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let rel = Release { tag: g("tag"), url: g("url"), sha_url: g("sha") };
-    Ok((is_newer(&rel.tag, current_version()) && !rel.url.is_empty()).then_some(rel))
+    let v: serde_json::Value = r.json().map_err(|e| e.to_string())?;
+    let rel = parse_release(&v).ok_or_else(|| tr("upd.err_network"))?;
+    Ok(is_newer(&rel.tag, current_version()).then_some(rel))
 }
 
 fn temp_file() -> PathBuf {
     std::env::temp_dir().join("GhostFolderX-update.exe")
 }
 
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
 pub fn download(rel: &Release) -> Result<PathBuf, String> {
-    let dest = temp_file();
-    let dest_s = ps_quote(&dest.display().to_string());
-    let mut cmd = format!(
-        "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
-         Invoke-WebRequest -UseBasicParsing -Uri '{}' -OutFile '{dest_s}'; ",
-        ps_quote(&rel.url)
-    );
-    if !rel.sha_url.is_empty() {
-        cmd.push_str(&format!(
-            "$want=((Invoke-WebRequest -UseBasicParsing -Uri '{}').Content -split '\\s+')[0].Trim().ToLower(); \
-             $got=(Get-FileHash -Algorithm SHA256 -LiteralPath '{dest_s}').Hash.ToLower(); \
-             if($want -ne $got){{ Remove-Item -LiteralPath '{dest_s}' -Force; throw 'sha256' }}",
-            ps_quote(&rel.sha_url)
-        ));
-    }
-    let out = platform::run_powershell(&cmd, Some(Duration::from_secs(300))).ok_or_else(|| tr("upd.err_network"))?;
-    if !out.ok {
-        return Err(if out.stderr.contains("sha256") { tr("upd.err_hash") } else { tr("upd.err_network") });
-    }
-    let head = std::fs::read(&dest).map_err(|e| e.to_string())?;
-    if head.len() < 100_000 || &head[..2] != b"MZ" {
-        let _ = std::fs::remove_file(&dest);
+    let http = client()?;
+    let net = |_| tr("upd.err_network");
+    let bytes = http.get(&rel.url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).map_err(net)?;
+    if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
         return Err(tr("upd.err_invalid"));
     }
+    if !rel.sha_url.is_empty() {
+        let txt = http.get(&rel.sha_url).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()).map_err(net)?;
+        let expected = txt.split_whitespace().next().unwrap_or("").to_lowercase();
+        if expected != sha256_hex(&bytes) {
+            return Err(tr("upd.err_hash"));
+        }
+    }
+    let dest = temp_file();
+    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
     Ok(dest)
+}
+
+pub fn replace_at(exe: &Path, new_exe: &Path) -> Result<(), String> {
+    let (new, old) = (exe.with_extension("new"), exe.with_extension("old"));
+    std::fs::copy(new_exe, &new).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&old);
+    if let Err(e) = std::fs::rename(exe, &old) {
+        let _ = std::fs::remove_file(&new);
+        return Err(e.to_string());
+    }
+    if let Err(e) = std::fs::rename(&new, exe) {
+        let _ = std::fs::rename(&old, exe);
+        return Err(e.to_string());
+    }
+    let _ = std::fs::remove_file(new_exe);
+    Ok(())
+}
+
+pub fn replace(new_exe: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    replace_at(&exe, new_exe)
+}
+
+pub fn relaunch() -> bool {
+    std::env::current_exe().ok().is_some_and(|exe| std::process::Command::new(exe).spawn().is_ok())
+}
+
+pub fn cleanup_old() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("old"));
+    }
 }
 
 fn detached_powershell(script: &str) -> std::io::Result<()> {
@@ -91,20 +142,6 @@ fn detached_powershell(script: &str) -> std::io::Result<()> {
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
         .spawn()
         .map(|_| ())
-}
-
-pub fn apply(new_exe: &Path) -> Result<(), String> {
-    let target = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (src, dst) = (ps_quote(&new_exe.display().to_string()), ps_quote(&target.display().to_string()));
-    let relaunch_args = if platform::is_admin() { "-ArgumentList '--elevated'" } else { "" };
-    let script = format!(
-        "try{{Wait-Process -Id {pid} -Timeout 40 -ErrorAction SilentlyContinue}}catch{{}}; \
-         $ok=$false; for($i=0;$i -lt 40 -and -not $ok;$i++){{ try{{Copy-Item -LiteralPath '{src}' -Destination '{dst}' -Force -ErrorAction Stop; $ok=$true}}catch{{Start-Sleep -Milliseconds 500}} }}; \
-         Remove-Item -LiteralPath '{src}' -Force -ErrorAction SilentlyContinue; \
-         if($ok){{ Start-Process -FilePath '{dst}' {relaunch_args} }}",
-        pid = std::process::id()
-    );
-    detached_powershell(&script).map_err(|e| e.to_string())
 }
 
 pub fn install_dir() -> PathBuf {
@@ -178,6 +215,44 @@ pub fn uninstall() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_keeps_no_leftover_but_old() {
+        let dir = std::env::temp_dir().join(format!("gfx_upd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, fresh) = (dir.join("app.exe"), dir.join("fresh.bin"));
+        std::fs::write(&exe, b"old").unwrap();
+        std::fs::write(&fresh, b"new").unwrap();
+        replace_at(&exe, &fresh).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("app.old")).unwrap(), b"old");
+        assert!(!dir.join("app.new").exists() && !fresh.exists());
+        let missing = replace_at(&exe, &dir.join("nope.bin"));
+        assert!(missing.is_err() && std::fs::read(&exe).unwrap() == b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn release_json_is_parsed() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"tag_name":"v1.0.1","html_url":"https://x/r","assets":[
+            {"name":"GhostFolderX-Setup.exe","browser_download_url":"https://x/setup"},
+            {"name":"GhostFolderX.exe","browser_download_url":"https://x/exe"},
+            {"name":"GhostFolderX.exe.sha256","browser_download_url":"https://x/sha"}]}"#,
+        )
+        .unwrap();
+        let r = parse_release(&v).unwrap();
+        assert_eq!((r.tag.as_str(), r.url.as_str(), r.sha_url.as_str(), r.page.as_str()), ("v1.0.1", "https://x/exe", "https://x/sha", "https://x/r"));
+        let none: serde_json::Value = serde_json::from_str(r#"{"tag_name":"v1.0.1","html_url":"p","assets":[]}"#).unwrap();
+        assert_eq!(parse_release(&none).unwrap().url, "");
+        assert!(parse_release(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn sha256_matches_known_value() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
 
     #[test]
     fn versions() {

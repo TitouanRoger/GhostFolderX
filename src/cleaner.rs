@@ -618,6 +618,10 @@ fn read_manifest(batch: &str) -> Vec<ManifestEntry> {
         .unwrap_or_default()
 }
 
+pub fn batch_entries(batch: &str) -> Vec<(String, String)> {
+    read_manifest(batch).into_iter().map(|e| (e.kind, e.original)).collect()
+}
+
 pub fn restore_batch(batch: &str, log: &std::sync::Mutex<OperationLog>) -> (usize, usize) {
     let entries = read_manifest(batch);
     let (mut ok, total) = (0, entries.len());
