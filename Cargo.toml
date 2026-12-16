@@ -1,0 +1,45 @@
+[package]
+name = "ghostfolderx"
+version = "1.0.0"
+edition = "2021"
+description = "GhostFolderX - détecte et nettoie les résidus de logiciels désinstallés (Windows 10/11)"
+build = "build.rs"
+authors = ["TitouanRoger"]
+license = "MIT"
+repository = "https://github.com/TitouanRoger/GhostFolderX"
+readme = "README.md"
+
+[dependencies]
+eframe = "0.29"
+egui_extras = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+rayon = "1"
+sysinfo = "0.32"
+glob = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RestartManager",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+rfd = "0.15"
+tray-icon = "0.19"
+notify-rust = "4"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

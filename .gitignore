@@ -1,0 +1,9 @@
+/target
+/dist
+*.exe
+*.pdb
+*.log
+.vs/
+.vscode/
+.idea/
+Thumbs.db
