@@ -73,7 +73,7 @@ pub fn show(ui: &mut egui::Ui, items: &[GhostItem]) {
     v.truncate(120);
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, crate::theme::BG);
+    painter.rect_filled(rect, 0.0, crate::theme::bg());
     let sizes: Vec<f64> = v.iter().map(|i| i.size as f64).collect();
     let rects = squarify(&sizes, rect.min.x as f64, rect.min.y as f64, rect.width() as f64, rect.height() as f64);
     let hover = resp.hover_pos();
@@ -83,7 +83,7 @@ pub fn show(ui: &mut egui::Ui, items: &[GhostItem]) {
         let val = if it.checked { 0.59 } else { 0.35 };
         let col: Color32 = egui::ecolor::Hsva::new(hue_of(&it.root), 0.55, val, 1.0).into();
         painter.rect_filled(cell, 0.0, col);
-        painter.rect_stroke(cell, 0.0, Stroke::new(2.0_f32, crate::theme::BG));
+        painter.rect_stroke(cell, 0.0, Stroke::new(2.0_f32, crate::theme::bg()));
         if w > 70.0 && h > 34.0 {
             let clip = painter.with_clip_rect(cell.shrink(3.0));
             clip.text(

@@ -6,7 +6,7 @@ use crate::scanner::Scope;
 use crate::update;
 use crate::util::{fmt_date, fmt_size};
 use crate::{history, ignore, platform, settings, theme, tray, treemap, util};
-use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense};
+use eframe::egui::{self, Align, Layout, Margin, RichText, Sense};
 use egui_extras::{Column, TableBuilder};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -37,7 +37,15 @@ enum Action {
     Preview(u64),
     OpenLocation(u64),
     Ignore(u64),
+    IgnoreProgram(u64),
     Locks(u64),
+}
+
+struct UninstallState {
+    list: Vec<crate::registry::Program>,
+    filter: String,
+    sel: Option<usize>,
+    armed: bool,
 }
 
 struct PreviewState {
@@ -77,6 +85,8 @@ struct SettingsState {
     roots: Vec<String>,
     sel_root: Option<usize>,
     auto_update: bool,
+    advanced: bool,
+    theme: String,
     uninstall_armed: bool,
 }
 
@@ -109,6 +119,8 @@ pub struct GhostApp {
     message: Option<(String, String)>,
     ignore_dlg: Option<IgnoreState>,
     history_dlg: Option<Vec<history::Entry>>,
+    uninstall_dlg: Option<UninstallState>,
+    advanced: bool,
     update_dlg: Option<update::Release>,
     undo_batch: Option<String>,
     group_prog: bool,
@@ -117,6 +129,7 @@ pub struct GhostApp {
 
 impl GhostApp {
     pub fn new(cc: &eframe::CreationContext<'_>, is_admin: bool) -> Self {
+        theme::set_light(theme::resolve(&settings::get().theme, &cc.egui_ctx));
         theme::apply(&cc.egui_ctx);
         let core = Core::new(cc.egui_ctx.clone());
         core.spawn_background_jobs();
@@ -165,6 +178,8 @@ impl GhostApp {
             message: None,
             ignore_dlg: None,
             history_dlg: None,
+            uninstall_dlg: None,
+            advanced: settings::get().advanced,
             update_dlg: None,
             undo_batch: None,
             group_prog: false,
@@ -196,6 +211,9 @@ impl GhostApp {
             return false;
         }
         if it.kind == Kind::Folder && (now - it.last_modified.max(0.0)) / 86400.0 < self.age as f64 {
+            return false;
+        }
+        if !self.advanced && (it.confidence < 60 || matches!(it.kind, Kind::Driver | Kind::Device)) {
             return false;
         }
         it.confidence >= self.min_conf as i32
@@ -378,6 +396,21 @@ impl GhostApp {
                         });
                     }
                 }
+                Action::IgnoreProgram(id) => {
+                    let mut items = self.core.items.lock().unwrap();
+                    if let Some(prog) = items.iter().find(|x| x.id == id).map(|x| x.program()) {
+                        items.retain(|x| {
+                            if x.program() == prog {
+                                ignore::add(&x.path);
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                    }
+                    drop(items);
+                    self.core.bump();
+                }
                 Action::Ignore(id) => {
                     let mut items = self.core.items.lock().unwrap();
                     if let Some(pos) = items.iter().position(|x| x.id == id) {
@@ -455,6 +488,8 @@ impl GhostApp {
                 self.confirm = None;
             } else if self.ignore_dlg.is_some() {
                 self.ignore_dlg = None;
+            } else if self.uninstall_dlg.is_some() {
+                self.uninstall_dlg = None;
             } else if self.history_dlg.is_some() {
                 self.history_dlg = None;
             } else if self.quarantine.is_some() {
@@ -533,23 +568,23 @@ impl GhostApp {
             }
             ui.vertical(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new("GhostFolderX").size(22.0).strong().color(Color32::WHITE));
+                ui.label(RichText::new("GhostFolderX").size(22.0).strong().color(theme::strong_text()));
                 let mode = tr(if self.is_admin { "ui.admin" } else { "ui.not_admin" });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(mode).color(theme::SUBTLE));
+                    ui.label(RichText::new(mode).color(theme::subtle()));
                     let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
                     if let Some((free, total)) = platform::disk_free(&format!("{sys}\\")) {
                         let low = free < 10 * 1024 * 1024 * 1024 || free * 10 < total;
                         let t = trf("ui.disk", &[&sys, &fmt_size(free), &fmt_size(total)]);
                         let t = if low { format!("⚠ {t}") } else { t };
-                        ui.label(RichText::new(t).color(if low { theme::DANGER } else { theme::SUBTLE }));
+                        ui.label(RichText::new(t).color(if low { theme::danger_color() } else { theme::subtle() }));
                     }
                     let q = self.core.quarantine_bytes.load(SeqCst);
                     if q > 0 {
                         let big = q > 5 * 1024 * 1024 * 1024;
                         let t = trf("ui.quarantine_size", &[&fmt_size(q)]);
                         let t = if big { format!("⚠ {t}") } else { t };
-                        ui.label(RichText::new(t).color(if big { theme::DANGER } else { theme::SUBTLE }));
+                        ui.label(RichText::new(t).color(if big { theme::danger_color() } else { theme::subtle() }));
                     }
                 });
             });
@@ -586,8 +621,8 @@ impl GhostApp {
     fn ui_filters(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         egui::Frame::none()
-            .fill(theme::CARD)
-            .stroke(egui::Stroke::new(1.0_f32, theme::CARD_BORDER))
+            .fill(theme::card())
+            .stroke(egui::Stroke::new(1.0_f32, theme::card_border()))
             .rounding(10.0)
             .inner_margin(Margin::same(10.0))
             .show(ui, |ui| {
@@ -607,7 +642,7 @@ impl GhostApp {
                         if ui.selectable_value(&mut self.cat, String::new(), tr("ui.all_categories")).changed() {
                             changed = true;
                         }
-                        for r in [R_ORPHAN, R_EMPTY, R_JUNK, R_REG, R_STARTUP, R_TASK, R_FW, R_SERVICE, R_UWP, R_CACHE, R_TEMP] {
+                        for r in [R_ORPHAN, R_EMPTY, R_JUNK, R_REG, R_STARTUP, R_TASK, R_FW, R_SERVICE, R_UWP, R_GAME, R_GAME_CACHE, R_DRIVER, R_DEVICE, R_CACHE, R_TEMP] {
                             if ui.selectable_value(&mut self.cat, r.to_string(), tr(r)).changed() {
                                 changed = true;
                             }
@@ -622,6 +657,15 @@ impl GhostApp {
                     changed |= ui
                         .add(egui::DragValue::new(&mut self.min_conf).range(0..=100).suffix(tr("ui.conf_suffix")))
                         .changed();
+                    if ui.checkbox(&mut self.advanced, tr("ui.advanced")).on_hover_text(tr("ui.advanced_tip")).changed() {
+                        let mut s = settings::get();
+                        s.advanced = self.advanced;
+                        settings::save(s);
+                        changed = true;
+                        if self.advanced && !self.core.busy() {
+                            self.core.start_scan(false);
+                        }
+                    }
                 });
             });
         if changed {
@@ -660,7 +704,7 @@ impl GhostApp {
                 } else {
                     format!("{sel}/{vis}  •  {}  ({} {})", fmt_size(sel_size), tr("ui.total"), fmt_size(tot_size))
                 };
-                ui.label(RichText::new(txt).strong().color(theme::ACCENT));
+                ui.label(RichText::new(txt).strong().color(theme::accent()));
             });
         });
     }
@@ -672,7 +716,7 @@ impl GhostApp {
             if !core.scanning.load(SeqCst) {
                 ui.add_space(60.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(tr(if none_yet { "ui.empty_hint" } else { "ui.no_match" })).size(15.0).color(theme::SUBTLE));
+                    ui.label(RichText::new(tr(if none_yet { "ui.empty_hint" } else { "ui.no_match" })).size(15.0).color(theme::subtle()));
                 });
                 return;
             }
@@ -765,6 +809,13 @@ impl GhostApp {
                                     ui.label(fmt_date(it.last_access));
                                 });
                                 row.col(|ui| {
+                                    if ui
+                                        .add(egui::Button::new(RichText::new("×").color(theme::subtle())).frame(false).small())
+                                        .on_hover_text(tr("menu.ignore"))
+                                        .clicked()
+                                    {
+                                        actions.push(Action::Ignore(it.id));
+                                    }
                                     ui.label(RichText::new(format!("{} %", it.confidence)).color(theme::confidence_color(it.confidence)))
                                         .on_hover_ui(|ui| {
                                             ui.label(RichText::new(tr("score.title")).strong());
@@ -797,6 +848,10 @@ impl GhostApp {
                                         actions.push(Action::Ignore(id));
                                         ui.close_menu();
                                     }
+                                    if ui.button(tr("menu.ignore_program")).clicked() {
+                                        actions.push(Action::IgnoreProgram(id));
+                                        ui.close_menu();
+                                    }
                                 });
                             }
                         }
@@ -810,8 +865,8 @@ impl GhostApp {
         let prog = self.core.progress.lock().unwrap().clone();
         let frac = if prog.total == 0 { 0.0 } else { prog.done as f32 / prog.total as f32 };
         ui.add_space(6.0);
-        ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).desired_height(10.0).fill(theme::ACCENT));
-        ui.label(RichText::new(&prog.label).color(theme::SUBTLE));
+        ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).desired_height(10.0).fill(theme::accent()));
+        ui.label(RichText::new(&prog.label).color(theme::subtle()));
         let busy = self.core.busy();
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.opt_quar, tr("opt.quarantine"));
@@ -824,6 +879,9 @@ impl GhostApp {
             }
             if ui.button(tr("ui.quarantine")).clicked() {
                 self.quarantine = Some(QuarantineState { batches: load_batches(), sel: None, note: String::new(), details: Vec::new() });
+            }
+            if ui.button(tr("ui.programs")).clicked() {
+                self.uninstall_dlg = Some(UninstallState { list: crate::registry::installed_programs(), filter: String::new(), sel: None, armed: false });
             }
             if ui.button(tr("ui.history")).clicked() {
                 self.history_dlg = Some(history::load());
@@ -912,10 +970,10 @@ impl GhostApp {
                 });
                 if q.sel.is_some() {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(trf("q.contents", &[&q.details.len().to_string()])).color(theme::SUBTLE));
+                    ui.label(RichText::new(trf("q.contents", &[&q.details.len().to_string()])).color(theme::subtle()));
                     egui::Frame::none()
-                        .fill(theme::INPUT_BG)
-                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                        .fill(theme::input_bg())
+                        .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                         .rounding(5.0)
                         .inner_margin(Margin::same(4.0))
                         .show(ui, |ui| {
@@ -923,7 +981,7 @@ impl GhostApp {
                                 ui.set_min_width(ui.available_width());
                                 for (kind, original) in &q.details[range] {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(tr(&format!("q.kind.{kind}"))).color(theme::SUBTLE));
+                                        ui.label(RichText::new(tr(&format!("q.kind.{kind}"))).color(theme::subtle()));
                                         ui.add(egui::Label::new(original.as_str()).truncate());
                                     });
                                 }
@@ -931,7 +989,7 @@ impl GhostApp {
                         });
                 }
                 if !q.note.is_empty() {
-                    ui.label(RichText::new(&q.note).color(theme::ACCENT));
+                    ui.label(RichText::new(&q.note).color(theme::accent()));
                 }
                 ui.horizontal(|ui| {
                     if ui.button(tr("q.restore")).clicked() {
@@ -990,6 +1048,15 @@ impl GhostApp {
                         }
                     });
                     ui.end_row();
+                    ui.label(tr("set.theme"));
+                    let tnames = [("dark", tr("set.theme_dark")), ("light", tr("set.theme_light")), ("system", tr("set.theme_system"))];
+                    let tcur = tnames.iter().find(|(c, _)| *c == s.theme).map(|(_, n)| n.clone()).unwrap_or_default();
+                    egui::ComboBox::from_id_salt("theme").selected_text(tcur).show_ui(ui, |ui| {
+                        for (c, n) in &tnames {
+                            ui.selectable_value(&mut s.theme, c.to_string(), n.as_str());
+                        }
+                    });
+                    ui.end_row();
                     ui.label(tr("set.auto_scan"));
                     let names = [tr("set.disabled"), tr("set.every_6h"), tr("set.daily"), tr("set.weekly")];
                     egui::ComboBox::from_id_salt("sched").selected_text(names[s.sched].clone()).show_ui(ui, |ui| {
@@ -1008,8 +1075,9 @@ impl GhostApp {
                 ui.checkbox(&mut s.auto, tr("set.autostart"));
                 ui.checkbox(&mut s.tray, tr("set.tray"));
                 ui.checkbox(&mut s.auto_update, tr("set.auto_update"));
+                ui.checkbox(&mut s.advanced, tr("ui.advanced")).on_hover_text(tr("ui.advanced_tip"));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(trf("set.version", &[update::current_version()])).color(theme::SUBTLE));
+                    ui.label(RichText::new(trf("set.version", &[update::current_version()])).color(theme::subtle()));
                     if ui.button(tr("set.check_update")).clicked() {
                         self.core.check_update(true);
                     }
@@ -1034,13 +1102,13 @@ impl GhostApp {
                     }
                 });
                 if settings::is_portable() {
-                    ui.label(RichText::new(trf("set.portable", &[&settings::data_dir().display().to_string()])).small().color(theme::SUBTLE));
+                    ui.label(RichText::new(trf("set.portable", &[&settings::data_dir().display().to_string()])).small().color(theme::subtle()));
                 }
-                ui.label(RichText::new(tr("set.tray_restart")).small().color(theme::SUBTLE));
+                ui.label(RichText::new(tr("set.tray_restart")).small().color(theme::subtle()));
                 ui.label(tr("set.extra_roots"));
                 egui::Frame::none()
-                    .fill(theme::INPUT_BG)
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                    .fill(theme::input_bg())
+                    .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                     .rounding(5.0)
                     .inner_margin(Margin::same(4.0))
                     .show(ui, |ui| {
@@ -1091,7 +1159,11 @@ impl GhostApp {
                     tray: s.tray,
                     extra_roots: s.roots,
                     auto_update: s.auto_update,
+                    advanced: s.advanced,
+                    theme: s.theme.clone(),
                 };
+                self.advanced = new.advanced;
+                self.view_dirty = true;
                 settings::save(new.clone());
                 if old.autostart != new.autostart {
                     settings::set_autostart(new.autostart);
@@ -1123,10 +1195,10 @@ impl GhostApp {
                         }
                     });
                     ui.add_space(4.0);
-                    ui.label(RichText::new(tr("dlg.list_title")).color(theme::SUBTLE));
+                    ui.label(RichText::new(tr("dlg.list_title")).color(theme::subtle()));
                     egui::Frame::none()
-                        .fill(theme::INPUT_BG)
-                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                        .fill(theme::input_bg())
+                        .stroke(egui::Stroke::new(1.0_f32, theme::border()))
                         .rounding(5.0)
                         .inner_margin(Margin::same(4.0))
                         .show(ui, |ui| {
@@ -1143,7 +1215,7 @@ impl GhostApp {
                             );
                         });
                     if c.low_space {
-                        ui.label(RichText::new(tr("dlg.low_space")).color(theme::DANGER));
+                        ui.label(RichText::new(tr("dlg.low_space")).color(theme::danger_color()));
                     }
                     ui.label(tr("dlg.continue"));
                     ui.horizontal(|ui| {
@@ -1235,6 +1307,67 @@ impl GhostApp {
             None => {}
         }
 
+        let mut un_close = false;
+        let mut un_run: Option<(String, String)> = None;
+        if let Some(d) = &mut self.uninstall_dlg {
+            egui::Window::new(tr("un.title"))
+                .id(egui::Id::new("uninstall_win"))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
+                .default_size([560.0, 460.0])
+                .show(ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut d.filter).hint_text(tr("ui.search_hint")).desired_width(f32::INFINITY));
+                    let f = d.filter.to_lowercase();
+                    egui::ScrollArea::vertical().max_height(320.0).id_salt("un_list").show(ui, |ui| {
+                        for (i, p) in d.list.iter().enumerate() {
+                            if !f.is_empty() && !p.display.to_lowercase().contains(&f) && !p.publisher.to_lowercase().contains(&f) {
+                                continue;
+                            }
+                            let label = if p.publisher.is_empty() { p.display.clone() } else { format!("{}  —  {}", p.display, p.publisher) };
+                            if ui.selectable_label(d.sel == Some(i), label).clicked() {
+                                d.sel = Some(i);
+                                d.armed = false;
+                            }
+                        }
+                    });
+                    ui.label(RichText::new(tr("un.hint")).color(theme::subtle()));
+                    ui.horizontal(|ui| {
+                        if let Some(p) = d.sel.and_then(|i| d.list.get(i)) {
+                            let key = if d.armed { "un.confirm" } else { "un.run" };
+                            let b = if d.armed { theme::danger(tr(key)) } else { theme::primary(tr(key)) };
+                            if ui.add(b).clicked() {
+                                if d.armed {
+                                    un_run = Some((p.display.clone(), p.uninstall.clone()));
+                                } else {
+                                    d.armed = true;
+                                }
+                            }
+                        }
+                        if ui.button(tr("ui.close")).clicked() {
+                            un_close = true;
+                        }
+                    });
+                });
+        }
+        if let Some((name, cmd)) = un_run {
+            self.uninstall_dlg = None;
+            let core = self.core.clone();
+            std::thread::spawn(move || {
+                platform::run_uninstaller(&cmd);
+                *core.uninstalled.lock().unwrap() = Some(name);
+                core.ctx.request_repaint();
+            });
+        } else if un_close {
+            self.uninstall_dlg = None;
+        }
+        if let Some(name) = self.core.uninstalled.lock().unwrap().take() {
+            self.search = name;
+            self.view_dirty = true;
+            if !self.core.busy() {
+                self.core.start_scan(false);
+            }
+        }
+
         let mut h_close = false;
         let mut h_clear = false;
         if let Some(h) = &self.history_dlg {
@@ -1245,7 +1378,7 @@ impl GhostApp {
                 .default_size([560.0, 420.0])
                 .show(ctx, |ui| {
                     if h.is_empty() {
-                        ui.label(RichText::new(tr("hist.empty")).color(theme::SUBTLE));
+                        ui.label(RichText::new(tr("hist.empty")).color(theme::subtle()));
                     }
                     egui::ScrollArea::vertical().max_height(300.0).id_salt("hist_list").show(ui, |ui| {
                         egui::Grid::new("hgrid").striped(true).num_columns(4).min_col_width(110.0).show(ui, |ui| {
@@ -1293,7 +1426,7 @@ impl GhostApp {
                 .default_size([700.0, 420.0])
                 .show(ctx, |ui| {
                     if d.list.is_empty() {
-                        ui.label(RichText::new(tr("ign.empty")).color(theme::SUBTLE));
+                        ui.label(RichText::new(tr("ign.empty")).color(theme::subtle()));
                     }
                     egui::ScrollArea::vertical().max_height(300.0).id_salt("ign_list").show(ui, |ui| {
                         ui.set_min_width(640.0);
@@ -1337,6 +1470,8 @@ impl SettingsState {
             roots: s.extra_roots,
             sel_root: None,
             auto_update: s.auto_update,
+            advanced: s.advanced,
+            theme: s.theme.clone(),
             uninstall_armed: false,
         }
     }
@@ -1373,14 +1508,19 @@ fn build_preview(path: &str) -> PreviewState {
 
 impl eframe::App for GhostApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let want_light = theme::resolve(&settings::get().theme, ctx);
+        if want_light != theme::is_light() {
+            theme::set_light(want_light);
+            theme::apply(ctx);
+        }
         self.handle_close(ctx);
         self.sync();
         self.handle_keys(ctx);
         egui::TopBottomPanel::bottom("bottom")
-            .frame(egui::Frame::none().fill(theme::BG).inner_margin(Margin::symmetric(18.0, 6.0)))
+            .frame(egui::Frame::none().fill(theme::bg()).inner_margin(Margin::symmetric(18.0, 6.0)))
             .show(ctx, |ui| self.ui_bottom(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(theme::BG).inner_margin(Margin { left: 18.0, right: 18.0, top: 14.0, bottom: 4.0 }))
+            .frame(egui::Frame::none().fill(theme::bg()).inner_margin(Margin { left: 18.0, right: 18.0, top: 14.0, bottom: 4.0 }))
             .show(ctx, |ui| {
                 self.ui_header(ui);
                 self.ui_filters(ui);

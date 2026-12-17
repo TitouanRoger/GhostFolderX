@@ -71,8 +71,54 @@ pub fn ps_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn fix_msi_command(cmd: &str) -> String {
+    let low = cmd.to_ascii_lowercase();
+    if !low.contains("msiexec") {
+        return cmd.to_string();
+    }
+    let mut out = String::with_capacity(cmd.len());
+    let (b, l) = (cmd.as_bytes(), low.as_bytes());
+    let mut i = 0;
+    while i < b.len() {
+        if i + 2 <= b.len() && &l[i..i + 2] == b"/i" && (i == 0 || b[i - 1] == b' ') && b.get(i + 2).is_none_or(|c| !c.is_ascii_alphabetic()) {
+            out.push_str("/X");
+            i += 2;
+        } else {
+            out.push(b[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+pub fn run_uninstaller(cmd: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let line = format!("/S /C \"{}\"", fix_msi_command(cmd));
+    Command::new("cmd").raw_arg(line).status().map(|s| s.success()).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn run_uninstaller(_cmd: &str) -> bool {
+    false
+}
+
 pub fn open_path(path: &str) {
     let _ = Command::new("explorer").arg(path).spawn();
+}
+
+#[cfg(test)]
+mod tests_uninst {
+    use super::fix_msi_command;
+
+    #[test]
+    fn msi_install_switch_becomes_uninstall() {
+        assert_eq!(fix_msi_command("MsiExec.exe /I{ABC-123}"), "MsiExec.exe /X{ABC-123}");
+        assert_eq!(fix_msi_command("msiexec /i {ABC} /qb"), "msiexec /X {ABC} /qb");
+        assert_eq!(fix_msi_command("MsiExec.exe /X{ABC}"), "MsiExec.exe /X{ABC}");
+        assert_eq!(fix_msi_command("\"C:\\App\\unins000.exe\" /SILENT"), "\"C:\\App\\unins000.exe\" /SILENT");
+    }
 }
 
 #[cfg(windows)]

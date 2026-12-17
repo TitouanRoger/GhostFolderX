@@ -201,7 +201,7 @@ impl Scope {
         match k {
             Kind::Folder => self.folders,
             Kind::Registry => self.registry,
-            Kind::Startup | Kind::Task | Kind::Firewall | Kind::Shortcut | Kind::Service => self.system,
+            Kind::Startup | Kind::Task | Kind::Firewall | Kind::Shortcut | Kind::Service | Kind::Driver | Kind::Device => self.system,
             Kind::Cache | Kind::Temp => self.caches,
         }
     }
@@ -345,8 +345,8 @@ impl ScanEngine {
                 }
             }
             if scope.folders {
-                on_progress(total, total, &tr("progress.uwp"));
-                for it in ss::scan_uwp(cancel) {
+                on_progress(total, total, &tr("progress.games"));
+                for it in crate::games::scan_games(cancel).into_iter().chain(ss::scan_uwp(cancel)) {
                     if !ignore::is_ignored(&it.path, &ignored) {
                         on_item(it);
                     }
@@ -363,6 +363,9 @@ impl ScanEngine {
                         v.extend(ss::scan_firewall());
                         v.extend(ss::scan_shortcuts());
                         v.extend(ss::scan_services());
+                        if crate::settings::get().advanced {
+                            v.extend(ss::scan_hardware());
+                        }
                         v
                     }),
                 ));

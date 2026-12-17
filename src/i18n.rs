@@ -3,7 +3,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
-const BUILTIN: [(&str, &str); 2] = [("fr", include_str!("../lang/fr.json")), ("en", include_str!("../lang/en.json"))];
+const BUILTIN: [(&str, &str); 5] = [
+    ("fr", include_str!("../lang/fr.json")),
+    ("en", include_str!("../lang/en.json")),
+    ("es", include_str!("../lang/es.json")),
+    ("de", include_str!("../lang/de.json")),
+    ("it", include_str!("../lang/it.json")),
+];
 const DEFAULT_LANG: &str = "fr";
 const SEP: char = '\u{1}';
 

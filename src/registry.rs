@@ -50,6 +50,29 @@ pub fn iter_uninstall_entries() -> Vec<UninstallEntry> {
     out
 }
 
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub display: String,
+    pub publisher: String,
+    pub uninstall: String,
+}
+
+pub fn filter_programs(entries: Vec<UninstallEntry>) -> Vec<Program> {
+    let mut seen = HashSet::new();
+    let mut out: Vec<Program> = entries
+        .into_iter()
+        .filter(|e| !e.display.trim().is_empty() && !e.uninstall.trim().is_empty() && !e.system && !e.parent)
+        .filter(|e| seen.insert((e.display.to_lowercase(), e.publisher.to_lowercase())))
+        .map(|e| Program { display: e.display.trim().to_string(), publisher: e.publisher.trim().to_string(), uninstall: e.uninstall.trim().to_string() })
+        .collect();
+    out.sort_by_key(|p| p.display.to_lowercase());
+    out
+}
+
+pub fn installed_programs() -> Vec<Program> {
+    filter_programs(iter_uninstall_entries())
+}
+
 #[derive(Default)]
 pub struct InstalledPrograms {
     pub names: HashSet<String>,

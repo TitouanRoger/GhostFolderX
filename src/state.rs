@@ -41,6 +41,7 @@ pub struct Core {
     pub notice: Mutex<Option<(String, String)>>,
     pub update: Mutex<Option<crate::update::Release>>,
     pub updating: AtomicBool,
+    pub uninstalled: Mutex<Option<String>>,
     pub ctx: eframe::egui::Context,
 }
 
@@ -59,6 +60,7 @@ impl Core {
             notice: Mutex::new(None),
             update: Mutex::new(None),
             updating: AtomicBool::new(false),
+            uninstalled: Mutex::new(None),
             ctx,
         })
     }

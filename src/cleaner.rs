@@ -469,6 +469,54 @@ impl<'a> Cleaner<'a> {
         ok
     }
 
+    pub fn clean_driver(&mut self, item: &GhostItem) -> bool {
+        let inf = item.extra.name.as_str();
+        if !crate::system_scan::valid_oem_inf(inf) {
+            self.log("driver-del", inf, "REFUSED", 0, tr("log.protected"));
+            return false;
+        }
+        if crate::system_scan::referenced_infs().contains(&inf.to_ascii_lowercase()) {
+            self.log("driver-del", inf, "REFUSED", 0, tr("log.driver_in_use"));
+            return false;
+        }
+        self.counter += 1;
+        let dir = self.batch_dir.join(format!("{:05}_driver", self.counter));
+        let _ = fs::create_dir_all(&dir);
+        let dir_s = dir.display().to_string();
+        let (ok, _) = run_cmd("pnputil", &["/export-driver", inf, &dir_s]);
+        if !ok {
+            self.log("driver-del", inf, "FAILED", 0, tr("log.driver_export_failed"));
+            return false;
+        }
+        let (ok, msg) = run_cmd("pnputil", &["/delete-driver", inf]);
+        if ok {
+            self.manifest.push(ManifestEntry {
+                kind: Kind::Driver.as_str().into(),
+                original: inf.into(),
+                stored: Some(dir_s),
+                data: None,
+            });
+        }
+        self.log("driver-del", inf, if ok { "OK" } else { "FAILED" }, 0, msg);
+        ok
+    }
+
+    pub fn clean_device(&mut self, item: &GhostItem) -> bool {
+        let id = item.extra.name.as_str();
+        if !crate::system_scan::valid_instance_id(id) {
+            self.log("device-del", id, "REFUSED", 0, tr("log.protected"));
+            return false;
+        }
+        let (ok, out) = ps(&format!("(Get-PnpDevice -InstanceId '{}' -ErrorAction SilentlyContinue).Present", ps_quote(id)));
+        if ok && out.trim().eq_ignore_ascii_case("true") {
+            self.log("device-del", id, "REFUSED", 0, tr("log.device_present"));
+            return false;
+        }
+        let (ok, msg) = run_cmd("pnputil", &["/remove-device", id]);
+        self.log("device-del", id, if ok { "OK" } else { "FAILED" }, 0, msg);
+        ok
+    }
+
     pub fn clean_service(&mut self, item: &GhostItem) -> bool {
         let name = item.extra.name.as_str();
         if !crate::system_scan::valid_service_name(name) {
@@ -595,6 +643,8 @@ impl<'a> Cleaner<'a> {
             Kind::Firewall => self.clean_firewall(item),
             Kind::Shortcut => self.clean_shortcut(item),
             Kind::Service => self.clean_service(item),
+            Kind::Driver => self.clean_driver(item),
+            Kind::Device => self.clean_device(item),
             Kind::Cache | Kind::Temp => self.clean_purge(item),
         }
     }
@@ -653,6 +703,11 @@ pub fn restore_batch(batch: &str, log: &std::sync::Mutex<OperationLog>) -> (usiz
                 );
                 let (ok, _) = ps(&cmd);
                 if ok { Ok(()) } else { Err(tr("log.task_register_failed")) }
+            }
+            "driver" => {
+                let pattern = format!("{stored}\\*.inf");
+                let (ok, _) = run_cmd("pnputil", &["/add-driver", &pattern, "/install"]);
+                if ok { Ok(()) } else { Err(tr("log.driver_restore_failed")) }
             }
             "firewall" => Err("SKIP".into()),
             _ => {

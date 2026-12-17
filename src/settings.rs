@@ -39,6 +39,8 @@ pub struct Settings {
     pub tray: bool,
     pub extra_roots: Vec<String>,
     pub auto_update: bool,
+    pub advanced: bool,
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -52,6 +54,8 @@ impl Default for Settings {
             tray: true,
             extra_roots: Vec::new(),
             auto_update: true,
+            advanced: false,
+            theme: "dark".into(),
         }
     }
 }

@@ -5,6 +5,7 @@ mod assets;
 mod cleaner;
 mod cli;
 mod state;
+mod games;
 mod history;
 mod i18n;
 mod ignore;

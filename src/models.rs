@@ -12,6 +12,8 @@ pub enum Kind {
     Temp,
     Shortcut,
     Service,
+    Driver,
+    Device,
 }
 
 impl Kind {
@@ -26,6 +28,8 @@ impl Kind {
             Kind::Temp => "temp",
             Kind::Shortcut => "shortcut",
             Kind::Service => "service",
+            Kind::Driver => "driver",
+            Kind::Device => "device",
         }
     }
 
@@ -39,6 +43,7 @@ pub const ROOT_SYSTEM: &str = "root.system";
 pub const ROOT_CACHE: &str = "root.cache";
 pub const ROOT_SHORTCUTS: &str = "root.shortcuts";
 pub const ROOT_UWP: &str = "root.uwp";
+pub const ROOT_GAMES: &str = "root.games";
 
 pub const R_ORPHAN: &str = "reason.orphan";
 pub const R_EMPTY: &str = "reason.empty";
@@ -53,6 +58,10 @@ pub const R_UNINS: &str = "reason.unins";
 pub const R_SHORTCUT: &str = "reason.shortcut";
 pub const R_SERVICE: &str = "reason.service";
 pub const R_UWP: &str = "reason.uwp";
+pub const R_DRIVER: &str = "reason.driver";
+pub const R_DEVICE: &str = "reason.device";
+pub const R_GAME: &str = "reason.game";
+pub const R_GAME_CACHE: &str = "reason.game_cache";
 
 #[derive(Clone, Debug, Default)]
 pub struct Extra {

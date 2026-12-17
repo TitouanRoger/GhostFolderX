@@ -1,0 +1,25 @@
+{
+    "version":  "1.1.0",
+    "description":  "Windows leftover cleaner: orphaned folders, registry keys, services, tasks and caches",
+    "homepage":  "https://github.com/TitouanRoger/GhostFolderX",
+    "license":  "MIT",
+    "url":  "https://github.com/TitouanRoger/GhostFolderX/releases/download/v1.1.0/GhostFolderX.exe",
+    "hash":  "",
+    "pre_install":  "New-Item -ItemType File -Path \"$dir\\portable.flag\" -Force | Out-Null",
+    "shortcuts":  [
+                      [
+                          "GhostFolderX.exe",
+                          "GhostFolderX"
+                      ]
+                  ],
+    "persist":  "data",
+    "checkver":  {
+                     "github":  "https://github.com/TitouanRoger/GhostFolderX"
+                 },
+    "autoupdate":  {
+                       "url":  "https://github.com/TitouanRoger/GhostFolderX/releases/download/v$version/GhostFolderX.exe",
+                       "hash":  {
+                                    "url":  "$url.sha256"
+                                }
+                   }
+}

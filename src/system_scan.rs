@@ -211,6 +211,75 @@ pub fn scan_services() -> Vec<GhostItem> {
     out
 }
 
+const PS_DRIVERS: &str = r"Get-WindowsDriver -Online | ForEach-Object { [pscustomobject]@{Driver=$_.Driver;Orig=$_.OriginalFileName;Provider=$_.ProviderName;Class=$_.ClassName} } | ConvertTo-Json -Compress";
+const PS_PHANTOM: &str = r"Get-PnpDevice | Where-Object { -not $_.Present } | ForEach-Object { [pscustomobject]@{Id=$_.InstanceId;Name=$_.FriendlyName;Class=$_.Class} } | ConvertTo-Json -Compress";
+const PHANTOM_CLASSES: &[&str] = &["USB", "WPD", "DiskDrive", "Bluetooth", "Net", "Monitor", "Image", "MEDIA", "HIDClass", "CDROM"];
+const CLASS_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Class";
+
+pub fn valid_oem_inf(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.strip_prefix("oem")
+        .and_then(|r| r.strip_suffix(".inf"))
+        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub fn valid_instance_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 300
+        && id.chars().all(|c| c.is_alphanumeric() || matches!(c, '\\' | '&' | '_' | '-' | '.' | '{' | '}' | '#' | '@' | '(' | ')' | ' ' | ','))
+}
+
+pub fn referenced_infs() -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for g in reg::subkeys(Hive::Hklm, CLASS_KEY) {
+        let gpath = format!("{CLASS_KEY}\\{g}");
+        for n in reg::subkeys(Hive::Hklm, &gpath) {
+            if let Some(v) = reg::get_string(Hive::Hklm, &format!("{gpath}\\{n}"), "InfPath") {
+                out.insert(v.to_ascii_lowercase());
+            }
+        }
+    }
+    out
+}
+
+pub fn is_orphan_driver(inf: &str, referenced: &std::collections::HashSet<String>) -> bool {
+    valid_oem_inf(inf) && !referenced.contains(&inf.to_ascii_lowercase())
+}
+
+pub fn scan_hardware() -> Vec<GhostItem> {
+    let mut out = Vec::new();
+    let referenced = referenced_infs();
+    if !referenced.is_empty() {
+        for r in ps_json(PS_DRIVERS, Duration::from_secs(120)) {
+            let (inf, orig) = (s(&r, "Driver"), s(&r, "Orig"));
+            if !is_orphan_driver(inf, &referenced) {
+                continue;
+            }
+            let shown = if orig.is_empty() { inf.to_string() } else { orig.to_string() };
+            let mut it = GhostItem::new(shown, Kind::Driver, GROUP_SYS, vec![R_DRIVER.into(), s(&r, "Class").to_string()]);
+            it.confidence = 65;
+            it.checked = false;
+            it.publisher = s(&r, "Provider").to_string();
+            it.extra.name = inf.to_string();
+            out.push(it);
+        }
+    }
+    for r in ps_json(PS_PHANTOM, Duration::from_secs(120)) {
+        let (id, class) = (s(&r, "Id"), s(&r, "Class"));
+        if !valid_instance_id(id) || !PHANTOM_CLASSES.iter().any(|c| c.eq_ignore_ascii_case(class)) {
+            continue;
+        }
+        let name = if s(&r, "Name").is_empty() { id } else { s(&r, "Name") };
+        let mut it = GhostItem::new(id.to_string(), Kind::Device, GROUP_SYS, vec![R_DEVICE.into(), class.to_string()]);
+        it.confidence = 60;
+        it.checked = false;
+        it.publisher = name.to_string();
+        it.extra.name = id.to_string();
+        out.push(it);
+    }
+    out
+}
+
 const PS_UWP: &str = r"Get-AppxPackage -AllUsers | ForEach-Object { $_.PackageFamilyName } | ConvertTo-Json -Compress";
 
 pub fn uwp_orphans(installed: &std::collections::HashSet<String>, dirs: &[String]) -> Vec<String> {
@@ -401,6 +470,18 @@ mod tests {
         assert_eq!(service_missing("\\SystemRoot\\system32\\drv.sys"), None);
         assert!(service_missing("\"Z:\\no\\such\\svc.exe\"").is_some());
         assert_eq!(service_missing("C:\\Windows\\system32\\svchost.exe -k netsvcs"), None);
+    }
+
+    #[test]
+    fn driver_and_device_names_are_validated() {
+        assert!(valid_oem_inf("oem12.inf") && valid_oem_inf("OEM3.INF"));
+        assert!(!valid_oem_inf("oem.inf") && !valid_oem_inf("netrtwlane.inf") && !valid_oem_inf("oem1.inf; x"));
+        assert!(valid_instance_id("USB\\VID_046D&PID_C52B\\5&2A8B3F9&0&2"));
+        assert!(!valid_instance_id("x'; Remove-Item *") && !valid_instance_id("a|b") && !valid_instance_id(""));
+        let referenced: std::collections::HashSet<String> = ["oem5.inf".to_string()].into();
+        assert!(!is_orphan_driver("OEM5.inf", &referenced));
+        assert!(is_orphan_driver("oem6.inf", &referenced));
+        assert!(!is_orphan_driver("evil.inf", &referenced));
     }
 
     #[test]
